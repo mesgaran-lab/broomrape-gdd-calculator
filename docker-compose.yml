@@ -1,0 +1,124 @@
+version: "3.9"
+
+services:
+  # ── PostgreSQL ─────────────────────────────────────────────────────────────
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: hpid-postgres
+    environment:
+      POSTGRES_USER: hpid
+      POSTGRES_PASSWORD: hpid
+      POSTGRES_DB: hpid
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./sql/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U hpid -d hpid"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── Redis (Celery broker + result backend) ─────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: hpid-redis
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # ── HPID API ──────────────────────────────────────────────────────────────
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: hpid-api
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://hpid:hpid@postgres:5432/hpid
+      DATABASE_URL_SYNC: postgresql://hpid:hpid@postgres:5432/hpid
+      REDIS_URL: redis://redis:6379/0
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: ["uvicorn", "hpid.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    volumes:
+      - documents_data:/app/documents
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ── Celery Worker ─────────────────────────────────────────────────────────
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: hpid-worker
+    env_file: .env
+    environment:
+      DATABASE_URL_SYNC: postgresql://hpid:hpid@postgres:5432/hpid
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command:
+      [
+        "celery", "-A", "hpid.scheduler.celery_app", "worker",
+        "--loglevel=info", "--concurrency=4",
+      ]
+    volumes:
+      - documents_data:/app/documents
+
+  # ── Celery Beat (scheduler) ────────────────────────────────────────────────
+  beat:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: hpid-beat
+    env_file: .env
+    environment:
+      DATABASE_URL_SYNC: postgresql://hpid:hpid@postgres:5432/hpid
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      - worker
+    command:
+      [
+        "celery", "-A", "hpid.scheduler.celery_app", "beat",
+        "--loglevel=info", "--schedule=/tmp/celerybeat-schedule",
+      ]
+
+  # ── Flower (Celery monitoring) ─────────────────────────────────────────────
+  flower:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: hpid-flower
+    env_file: .env
+    environment:
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      - worker
+    ports:
+      - "5555:5555"
+    command:
+      [
+        "celery", "-A", "hpid.scheduler.celery_app", "flower",
+        "--port=5555",
+      ]
+
+volumes:
+  postgres_data:
+  documents_data:
