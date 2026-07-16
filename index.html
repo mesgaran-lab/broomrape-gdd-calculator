@@ -32,6 +32,12 @@
     .quick-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:16px}
     input[type=date]{width:100%;padding:10px;border:1px solid #d1d5db;border-radius:6px;font-size:16px;margin-bottom:12px}
     input[type=checkbox]{margin-right:8px}
+    input[type=radio]{margin-right:8px}
+    .end-mode-group{margin:4px 0 12px}
+    .radio-label{display:flex;align-items:flex-start;font-size:14px;color:#374151;margin-bottom:8px;cursor:pointer;line-height:1.45}
+    .radio-label input[type=radio]{margin-top:2px;flex-shrink:0}
+    .end-mode-badge{display:inline-block;margin-left:6px;padding:1px 8px;border-radius:999px;background:#e0f2fe;color:#075985;font-size:12px;font-weight:600;white-space:nowrap}
+    input[type=date]:disabled{background:#f3f4f6;color:#6b7280;cursor:not-allowed}
     #map{height:300px;border-radius:8px;border:2px solid #93c5fd;margin-bottom:8px}
     .info-text{font-size:14px;color:#6b7280;margin-top:8px}
     .location-info{font-size:14px;color:#374151;margin-bottom:16px}
@@ -326,12 +332,28 @@
     <h2>📅 Date Range</h2>
     <label for="plantingDate">Transplanting Date</label>
     <input type="date" id="plantingDate" max=""/>
-    <label for="endDate">End Date</label>
-    <input type="date" id="endDate" max=""/>
-    <label class="checkbox-label" style="display:flex;align-items:center;font-size:14px;color:#374151;margin-bottom:12px">
-      <input type="checkbox" id="useTodayEnd" onchange="toggleEndDate()" checked/>
-      Use today as end date (includes up to 16-day forecast)
-    </label>
+
+    <div style="font-size:14px;font-weight:600;color:#374151;margin:4px 0 8px">End date</div>
+    <div class="end-mode-group">
+      <label class="radio-label">
+        <input type="radio" name="endMode" value="default140" id="endModeDefault" onchange="onEndModeChange()" checked/>
+        <span>Default &mdash; 140 days after transplanting
+          <span id="defaultEndBadge" class="end-mode-badge">enter transplant date</span>
+        </span>
+      </label>
+      <label class="radio-label">
+        <input type="radio" name="endMode" value="today" id="endModeToday" onchange="onEndModeChange()"/>
+        <span>Use today as end date (includes up to 16-day forecast)</span>
+      </label>
+      <label class="radio-label">
+        <input type="radio" name="endMode" value="custom" id="endModeCustom" onchange="onEndModeChange()"/>
+        <span>Custom end date</span>
+      </label>
+    </div>
+
+    <label for="endDate" id="endDateLabel">End date (140 days after transplanting)</label>
+    <input type="date" id="endDate" max="" disabled/>
+
     <button class="btn btn-primary" onclick="calculateGDD()" style="margin-top:16px">Calculate GDD</button>
     <div id="error" class="error" style="display:none"></div>
     <div id="result" style="display:none"></div>
@@ -352,7 +374,7 @@
         &nbsp;&nbsp;<span style="color:#ef4444">│</span> Selected end date
       </div>
     </div>
-    <div class="card">       <h2>🌱 Broomrape Developmental Stages</h2>
+    <div class="card">       <h2>🌱 Broomrape Stage Estimates (as of current date)</h2>
       <div class="gauge-grid">
         <div class="gauge-item">
           <canvas id="gaugeAttachment" width="160" height="120"></canvas>
@@ -372,8 +394,8 @@
         </div>
       </div>
       <div style="font-size:13px;color:#6b7280;text-align:center;margin-top:8px">
-        <span style="color:#16a34a">●</span> Current progress
-        &nbsp;&nbsp;<span style="color:#f59e0b">●</span> Projected progress
+        <span style="color:#0d9488">●</span> Current progress
+        &nbsp;&nbsp;<span style="color:#9333ea">●</span> Projected progress
       </div>
     </div>
   </div>
@@ -451,6 +473,7 @@
 
     const FORECAST_DAYS = 16;
     const MAX_FUTURE_DAYS = 365;
+    const DEFAULT_DATP = 140;
 
     const endDateLinePlugin = {
       id: 'endDateLine',
@@ -504,9 +527,8 @@
     document.getElementById('plantingDate').max = maxSelectableEndDate;
     document.getElementById('endDate').min = todayStr;
     document.getElementById('endDate').max = maxSelectableEndDate;
-    document.getElementById('endDate').value = todayStr;
     document.getElementById('endDate').disabled = true;
-    syncDateBounds();
+    refreshEndDateField();
 
     let searchDebounceTimer = null;
     let activeSearchController = null;
@@ -542,43 +564,83 @@
       }
     });
 
-    document.getElementById('plantingDate').addEventListener('change', syncDateBounds);
+    document.getElementById('plantingDate').addEventListener('change', () => {
+      syncDateBounds();
+      refreshEndDateField();
+    });
     document.getElementById('endDate').addEventListener('change', syncDateBounds);
 
-    function toggleEndDate(){
-      const checkbox = document.getElementById('useTodayEnd');
+    function getEndMode(){
+      const el = document.querySelector('input[name="endMode"]:checked');
+      return el ? el.value : 'default140';
+    }
+
+    function computeDefaultEndDate(){
+      const plantingValue = document.getElementById('plantingDate').value;
+      if(!plantingValue) return null;
+      const p = new Date(plantingValue + 'T00:00:00');
+      return fmt(addDays(p, DEFAULT_DATP));
+    }
+
+    function updateEndDateLabel(){
+      const mode = getEndMode();
+      const label = document.getElementById('endDateLabel');
+      if(!label) return;
+      if(mode === 'today') label.textContent = 'End date (today)';
+      else if(mode === 'custom') label.textContent = 'Custom end date';
+      else label.textContent = 'End date (140 days after transplanting)';
+    }
+
+    function updateDefaultBadge(){
+      const badge = document.getElementById('defaultEndBadge');
+      if(!badge) return;
+      const def = computeDefaultEndDate();
+      badge.textContent = def ? formatSelected(def) : 'enter transplant date';
+    }
+
+    function refreshEndDateField(){
+      const mode = getEndMode();
       const endDateInput = document.getElementById('endDate');
       const plantingValue = document.getElementById('plantingDate').value;
 
-      if(checkbox.checked && plantingValue && new Date(todayStr) < new Date(plantingValue)){
-        checkbox.checked = false;
+      updateDefaultBadge();
+
+      if(mode === 'today'){
+        endDateInput.disabled = true;
+        endDateInput.value = todayStr;
+      } else if(mode === 'custom'){
         endDateInput.disabled = false;
-        endDateInput.value = plantingValue;
-        setSearchStatus('');
-        return;
+        endDateInput.min = plantingValue || todayStr;
+        if(!endDateInput.value || (plantingValue && new Date(endDateInput.value) < new Date(plantingValue))){
+          endDateInput.value = computeDefaultEndDate() || plantingValue || todayStr;
+        }
+      } else { // default140
+        endDateInput.disabled = true;
+        const def = computeDefaultEndDate();
+        if(def){
+          if(new Date(def) > new Date(endDateInput.max)) endDateInput.max = def;
+          endDateInput.value = def;
+        } else {
+          endDateInput.value = '';
+        }
       }
 
-      endDateInput.disabled = checkbox.checked;
-      if(checkbox.checked){
-        endDateInput.value = todayStr;
-      }
+      updateEndDateLabel();
+    }
+
+    function onEndModeChange(){
+      refreshEndDateField();
     }
 
     function syncDateBounds(){
       const plantingInput = document.getElementById('plantingDate');
       const endDateInput = document.getElementById('endDate');
       const plantingValue = plantingInput.value;
-      const checkbox = document.getElementById('useTodayEnd');
 
       endDateInput.min = plantingValue || todayStr;
 
-      if(plantingValue && endDateInput.value && new Date(endDateInput.value) < new Date(plantingValue)){
-        endDateInput.value = plantingValue;
-      }
-
-      if(checkbox.checked && plantingValue && new Date(todayStr) < new Date(plantingValue)){
-        checkbox.checked = false;
-        endDateInput.disabled = false;
+      if(getEndMode() === 'custom' && plantingValue && endDateInput.value &&
+         new Date(endDateInput.value) < new Date(plantingValue)){
         endDateInput.value = plantingValue;
       }
     }
@@ -1010,7 +1072,7 @@
         data: {
           datasets: [{
             data: [cur, proj - cur, 100 - proj],
-            backgroundColor: ['#16a34a', '#f59e0b', '#e5e7eb'],
+            backgroundColor: ['#0d9488', '#9333ea', '#e5e7eb'],
             borderWidth: 0,
             circumference: 180,
             rotation: 270
@@ -1038,7 +1100,7 @@
             ctx.fillText(`${cur.toFixed(0)}%`, width / 2, height / 2 + 16);
             if (cur < proj) {
               ctx.font = '12px Arial';
-              ctx.fillStyle = '#6b7280';
+              ctx.fillStyle = '#9333ea';
               ctx.fillText(`(${proj.toFixed(0)}% projected)`, width / 2, height / 2 + 36);
             }
             ctx.restore();
@@ -1423,10 +1485,16 @@
 
     async function calculateGDD(skipWorksheetBuild = false){
       const plantingDate = document.getElementById('plantingDate').value;
-      const useToday = document.getElementById('useTodayEnd').checked;
-      const selectedEnd = useToday ? todayStr : document.getElementById('endDate').value;
+      const endMode = getEndMode();
+      let selectedEnd;
+      if(endMode === 'today') selectedEnd = todayStr;
+      else if(endMode === 'default140') selectedEnd = computeDefaultEndDate();
+      else selectedEnd = document.getElementById('endDate').value;
 
-      selectedEndDateForLine = new Date(selectedEnd + 'T00:00:00');
+      // keep the (possibly disabled) end-date field in sync so the worksheet reads it correctly
+      if(selectedEnd) document.getElementById('endDate').value = selectedEnd;
+
+      selectedEndDateForLine = selectedEnd ? new Date(selectedEnd + 'T00:00:00') : null;
 
       const errorDiv = document.getElementById('error');
       const resultDiv = document.getElementById('result');
